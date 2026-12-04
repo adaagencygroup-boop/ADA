@@ -1,0 +1,8 @@
+devops
+target
+.env*
+*.log
+.git
+.mvn
+*.md
+FE

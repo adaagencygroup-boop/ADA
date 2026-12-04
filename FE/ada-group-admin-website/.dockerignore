@@ -1,0 +1,11 @@
+npm-debug.log*
+*.tsbuildinfo
+node_modules
+coverage
+.vscode
+.env*
+.next
+build
+.git
+*.md
+out

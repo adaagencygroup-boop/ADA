@@ -1,0 +1,209 @@
+services:
+  app:
+    image: app
+    build: .
+    container_name: app
+    restart: always
+    env_file:
+      - .env
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx448m -XX:+UseG1GC -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError"
+    volumes:
+      - storage:/var/app/storage
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.2'
+          memory: 768M
+        reservations:
+          cpus: '0.3'
+          memory: 256M
+    networks:
+      - net
+  admin:
+    image: admin
+    build:
+      context: ./FE/ada-group-admin-website
+      target: runner
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${nextPublicApiBaseUrl:-https://adaagencygroup.online/api/v1}
+    container_name: admin
+    restart: always
+    environment:
+      NODE_ENV: production
+      API_BASE_URL: http://app:8080/api/v1
+      NEXT_PUBLIC_API_BASE_URL: ${nextPublicApiBaseUrl:-https://adaagencygroup.online/api/v1}
+      NODE_OPTIONS: "--max-old-space-size=300"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 3000 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.6'
+          memory: 384M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    networks:
+      - net
+  public:
+    image: public
+    build:
+      context: ./FE/ada-group-website
+      target: runner
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${nextPublicApiBaseUrl:-https://adaagencygroup.online/api/v1}
+    container_name: public
+    restart: always
+    environment:
+      NODE_ENV: production
+      API_BASE_URL: http://app:8080/api/v1
+      NEXT_PUBLIC_API_BASE_URL: ${nextPublicApiBaseUrl:-https://adaagencygroup.online/api/v1}
+      NODE_OPTIONS: "--max-old-space-size=300"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 3000 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.6'
+          memory: 384M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    networks:
+      - net
+  postgres:
+    image: postgres:19-alpine
+    container_name: postgres
+    restart: always
+    security_opt:
+      - seccomp:unconfined
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${dbUsername}
+      POSTGRES_PASSWORD: ${dbPassword}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=40
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_buffers=4MB
+    volumes:
+      - pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${dbUsername:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.8'
+          memory: 384M
+        reservations:
+          cpus: '0.2'
+          memory: 128M
+    networks:
+      - net
+  redis:
+    image: redis:8-alpine
+    container_name: redis
+    restart: always
+    command: redis-server --maxmemory 96mb --maxmemory-policy allkeys-lru --save ""
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
+    networks:
+      - net
+  nginx:
+    image: nginx:mainline-alpine
+    container_name: nginx
+    restart: always
+    security_opt:
+      - seccomp:unconfined
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./devops/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./devops/nginx/ssl:/etc/nginx/ssl:ro
+      - storage:/var/app/storage:ro
+    depends_on:
+      app:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+      public:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.6'
+          memory: 128M
+        reservations:
+          cpus: '0.1'
+          memory: 32M
+    networks:
+      - net
+volumes:
+  pg:
+  redis:
+  storage:
+networks:
+  net:
+    driver: bridge

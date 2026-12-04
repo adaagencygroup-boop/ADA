@@ -1,0 +1,110 @@
+name: CI/CD
+on:
+  push:
+    branches:
+      - vps
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: VPS${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checkBackend:
+    name: CI Backend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - name: Compile Backend
+        run: mvn -B -ntp compile -Dmaven.test.skip=true
+  checkFrontend:
+    name: CI Frontend
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - admin
+          - public
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup NodeJS
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ${{ matrix.app == 'admin' && 'FE/ada-group-admin-website/package-lock.json' || 'FE/ada-group-website/package-lock.json' }}
+      - name: Install Deps & Typecheck
+        working-directory: ${{ matrix.app == 'admin' && 'FE/ada-group-admin-website' || 'FE/ada-group-website' }}
+        run: |
+          npm ci --no-audit --no-fund
+          npx next typegen
+          npx tsc --noEmit
+  deployVPS:
+    name: Deploy To VPS
+    needs: [checkBackend, checkFrontend]
+    runs-on: ubuntu-latest
+    environment:
+      name: vps
+      url: https://adaagencygroup.online
+    concurrency:
+      group: deployVPS
+      cancel-in-progress: false
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Config SSH
+        env:
+          vpsHost: ${{ secrets.HOST }}
+          vpsUser: ${{ secrets.USER }}
+          vpsPassword: ${{ secrets.PASSWORD }}
+        run: |
+          if [ -z "$vpsHost" ] || [ -z "$vpsUser" ] || [ -z "$vpsPassword" ]; then
+            echo "::error::Missing Required SSH Sec"
+            exit 1
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keyscan -p 22 -H "$vpsHost" >> ~/.ssh/known_hosts 2>/dev/null || true
+          cat <<EOF > ~/.ssh/config
+          Host vps
+            HostName $vpsHost
+            Port 22
+            User $vpsUser
+            PubkeyAuthentication no
+            PreferredAuthentications password
+            StrictHostKeyChecking no
+          EOF
+          chmod 600 ~/.ssh/config
+      - name: Push To VPS
+        env:
+          vpsPassword: ${{ secrets.PASSWORD }}
+        run: |
+          export SSHPASS="$vpsPassword"
+          dir="/opt/ada"
+          tar --exclude='.git' -czf - . | sshpass -e ssh vps "tar -xzf - -C '$dir'"
+      - name: Run VPS.sh
+        env:
+          vpsPassword: ${{ secrets.PASSWORD }}
+        run: |
+          export SSHPASS="$vpsPassword"
+          dir="/opt/ada"
+          sshpass -e ssh vps "chmod +x '$dir/VPS.sh' && '$dir/VPS.sh'"
+      - name: Write Deployment Summary
+        if: always()
+        run: |
+          {
+            echo "**VPS Deployment Summary**"
+            echo "- **Branch:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Result:** \`${{ job.status }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
